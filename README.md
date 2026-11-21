@@ -4,7 +4,7 @@ An **estimated crowd-flow heat map** for events in Tampere: pick a day, drag the
 where the estimated crowd is on the streets at that moment. The map is the answer; the panel
 names what is on.
 
-Live: https://zakker111.github.io/kilinkolin/ · **v0.20.6** · model **2026.11.17** · schema **3**
+Live: https://zakker111.github.io/kilinkolin/ · **v0.20.7** · model **2026.11.18** · schema **3**
 
 ## What it does
 
@@ -177,7 +177,8 @@ python3 -m http.server -d web 3003      # preview at http://localhost:3003
 cd tests && npm ci && npx playwright install chromium && npm test
 ```
 
-The suite runs 24 Python model tests for calibration states, opponent draw, cap edges, dedupe,
+The suite runs 28 Python model tests for calibration states, opponent draw, the derby factor, cap
+edges, dedupe,
 missing-time handling, TBA start options, competition cases and venue-collision allocation, plus
 8 Python tests for the route-coverage and data-churn gates. It then runs 30 Playwright checks: opening on
 today in the current 15-minute slot with its weekly-percentile chip, every published day bundle's
@@ -215,8 +216,10 @@ Venue points are OpenStreetMap address points where available; points that are a
 flagged. Capacities nobody publishes are class priors, except venues marked `capacity_unknown`
 (Sin City), which publish no estimate rather than a prior. Only Liiga hockey has reported
 attendance for a backtest: its fill and each away team's measured draw are fitted on it and
-adopted only when the leave-one-out error improves. Every other category keeps a prior rather
-than pretending to be calibrated, the competition factor is a sharing prior rather than a
+adopted only when the leave-one-out error improves. A Tampere derby also gets a multiplier
+measured on 24 completed derbies from earlier seasons — never on this season's two — and
+published with an out-of-sample error on the games it did not see. Every other category keeps a
+prior rather than pretending to be calibrated, the competition factor is a sharing prior rather than a
 measured split, the venue collision cap shares one building without claiming a room allocation,
 and the TBA start window is an uncertainty prior rather than a measured start. Music, sports, student and calendar rows are
 real published events, never placeholders. Even the calibrated hockey number is an estimate:

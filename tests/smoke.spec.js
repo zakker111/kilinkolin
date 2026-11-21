@@ -749,20 +749,25 @@ test.describe("calibration states", () => {
     await expect(why).toContainText("did not beat the prior on the backtest");
     await expect(why).not.toContainText("Backtest:");
     await expect(why).not.toContainText("Opponent draw applied");
+    await expect(why).not.toContainText("Tampere derbies use");
     await expect(page.locator("#calibrationNote")).toContainText("did not beat the prior on the backtest");
     await expect(page.locator("#calibrationNote")).not.toContainText("opponent's away draw");
+    await expect(page.locator("#calibrationNote")).not.toContainText("Tampere derbies use");
   });
 
-  test("an adopted opponent draw is named in the estimate panel and the footer", async ({ page }) => {
+  test("an adopted opponent draw and derby factor are named in the estimate panel and the footer", async ({ page }) => {
     await openHockeyWithCalibration(page, (cal) => {
       Object.assign(cal, {
         status: "FITTED", sample: 20, fitted_fill: 0.4,
         median_ape: 0.1, bias: -0.1, within_20pct: 0.6,
         opponent_draw: { status: "FITTED", sample: 200 },
+        derby: { status: "FITTED", sample: 24 },
       });
     });
     const why = page.locator("#panelDetail .pd-why");
     await expect(why).toContainText("Opponent draw applied from 200 league games.");
+    await expect(why).toContainText("Tampere derbies use a factor measured on 24 earlier games.");
     await expect(page.locator("#calibrationNote")).toContainText("Each opponent's away draw is applied.");
+    await expect(page.locator("#calibrationNote")).toContainText("Tampere derbies use a measured derby factor.");
   });
 });

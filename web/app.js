@@ -370,6 +370,9 @@
         if (liiga.opponent_draw && liiga.opponent_draw.status === "FITTED") {
           test += ` Opponent draw applied from ${n(liiga.opponent_draw.sample)} league games.`;
         }
+        if (liiga.derby && liiga.derby.status === "FITTED") {
+          test += ` Tampere derbies use a factor measured on ${n(liiga.derby.sample)} earlier games.`;
+        }
       } else if (liiga.status === "PRIOR" && liiga.sample) {
         test = `Calibration: ${n(liiga.sample)} completed Liiga games with reported spectators; ` +
           `the fitted factor did not beat the prior on the backtest, so the prior is kept.`;
@@ -613,10 +616,12 @@
         const bias = Math.round((liiga.bias || 0) * 100);
         const drawNote = liiga.opponent_draw && liiga.opponent_draw.status === "FITTED"
           ? " Each opponent's away draw is applied." : "";
+        const derbyNote = liiga.derby && liiga.derby.status === "FITTED"
+          ? " Tampere derbies use a measured derby factor." : "";
         calNote.textContent =
           `Calibration: ${liiga.sample} completed Liiga games with reported attendance; ` +
           `leave-one-out median error ${Math.round(liiga.median_ape * 100)}%, ` +
-          `bias ${bias >= 0 ? "+" : ""}${bias}%.` + drawNote + cityNote;
+          `bias ${bias >= 0 ? "+" : ""}${bias}%.` + drawNote + derbyNote + cityNote;
       } else if (liiga && liiga.status === "PRIOR" && liiga.sample) {
         calNote.textContent =
           `Calibration: ${liiga.sample} completed Liiga games; the fitted factor did not beat the ` +

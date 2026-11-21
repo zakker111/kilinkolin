@@ -37,6 +37,7 @@ class ModelTest(unittest.TestCase):
         self.addCleanup(self.restore)
         self.addCleanup(setattr, build, "VENUES", [])
         self.addCleanup(setattr, build, "LIIGA_DRAW", {})
+        self.addCleanup(setattr, build, "LIIGA_DERBY_FACTOR", 1.0)
 
     def restore(self):
         build.FILL["hockey"] = self.prior
@@ -113,6 +114,45 @@ class ModelTest(unittest.TestCase):
         interest = build.interest_score(ev, cap, "sports", "hockey", VENUE)
         return ev, cap, interest
 
+    def derby_history(self, seasons=(2023, 2024, 2025), per_season=6, ratio=1.6):
+        """Earlier seasons of Tampere home games: derbies draw `ratio` times the rest."""
+        games = []
+        for season in seasons:
+            for team, other in (("Ilves", "Tappara"), ("Tappara", "Ilves")):
+                for _ in range(10):
+                    games.append({"season": season, "home": team, "away": "Jukurit",
+                                  "spectators": 7000, "derby": False})
+                for _ in range(per_season):
+                    games.append({"season": season, "home": team, "away": other,
+                                  "spectators": round(7000 * ratio), "derby": True})
+        return games
+
+    def test_derby_factor_is_measured_on_earlier_seasons(self):
+        result = build.calib.derby_factor(self.derby_history())
+        self.assertEqual(result["sample"], 36)
+        self.assertEqual(result["seasons"], [2023, 2024, 2025])
+        self.assertGreater(result["factor"], 1.4)
+        self.assertLess(result["factor"], 1.65)
+
+    def test_derby_factor_refuses_a_two_game_sample(self):
+        history = [g for g in self.derby_history(seasons=(2026,)) if g["derby"]][:2]
+        self.assertIsNone(build.calib.derby_factor(history))
+
+    def test_derby_multiplier_applies_only_when_both_teams_are_tampere(self):
+        att = {"low": 100, "mid": 120, "high": 140, "spread": 0.22}
+        out = build.apply_liiga_draw(att, "Ilves – Tappara", 1000, {}, 1.5)
+        self.assertEqual(out["mid"], 180)
+        self.assertIs(build.apply_liiga_draw(att, "Ilves – Jokerit", 1000, {}, 1.5), att)
+
+    def test_calibration_publishes_the_derby_factor(self):
+        result = build.calibrate_liiga(self.prior_observations(),
+                                       build.build_alias_index(build.VENUES),
+                                       None, self.derby_history())
+        self.assertEqual(result["derby"]["status"], "FITTED")
+        self.assertEqual(result["derby"]["sample"], 36)
+        self.assertGreater(build.LIIGA_DERBY_FACTOR, 1.0)
+        self.assertEqual(build.LIIGA_DERBY_FACTOR, result["derby"]["factor"])
+
     def test_opponent_draw_reads_bigger_and_smaller_away_crowds(self):
         draw = build.calib.opponent_draw(self.league())
         self.assertGreater(draw["factors"]["Big"], 1.0)
@@ -126,6 +166,7 @@ class ModelTest(unittest.TestCase):
         self.assertGreaterEqual(draw["factors"]["Small"], 0.8)
 
     def test_opponent_name_comes_from_the_fixture_title(self):
+        self.assertEqual(build.liiga_home_away("Ilves – Tappara"), ("Ilves", "Tappara"))
         self.assertEqual(build.liiga_opponent("Ilves – Tappara"), "Tappara")
         self.assertEqual(build.liiga_opponent("Tappara - Ilves"), "Ilves")
         self.assertIsNone(build.liiga_opponent("Ilves"))

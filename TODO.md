@@ -2,6 +2,11 @@
 
 ## Done
 
+- [x] 0.20.7 Tampere derbies: a 1.578 multiplier measured on 24 completed derbies at the current
+      arena from the four seasons before this one (each against its home team's non-derby home
+      mean, shrunk toward 1), never fitted on this season's two; published with the current
+      season's derbies as an out-of-sample check (MAPE 0.462 → 0.152)
+
 - [x] test: the opponent-draw UI branch is asserted in a browser — with `opponent_draw` FITTED the
       estimate panel names the league-game draw and the footer says it is applied; a PRIOR
       calibration is asserted to leave both notes out

@@ -31,7 +31,7 @@ WEB = os.path.join(ROOT, "web")
 GEO = os.path.join(WEB, "geo")
 
 KEIKAT_URL = "https://zakker111.github.io/tampere-keikat/data.json"
-MODEL_VERSION = "2026.11.17"
+MODEL_VERSION = "2026.11.18"
 SCHEMA_VERSION = 3
 FLOWS_SCHEMA_VERSION = 2
 COMPETITION_FLOOR = 0.05  # no event loses more than 95% of its independent demand
@@ -81,6 +81,9 @@ CATEGORY_FALLBACK_FILL = {"gigs": 0.55, "sports": 0.60, "student": 0.75, "stage"
 # Away team -> attendance multiplier, set by calibrate_liiga() only when the opponent
 # draw beats the plain fit on the published backtest; empty means the plain model.
 LIIGA_DRAW = {}
+# Tampere derby multiplier, measured on complete earlier seasons by calibrate_liiga();
+# 1.0 means the plain model. A derby is both teams from Tampere.
+LIIGA_DERBY_FACTOR = 1.0
 
 ARRIVAL = {
     "A": [(-120, .02), (-90, .08), (-60, .22), (-45, .28), (-30, .24), (-15, .12), (0, .04)],
@@ -191,6 +194,10 @@ def fetch_keikat():
 
 LIIGA_URL = "https://liiga.fi/api/v2/games?season={season}&tournament=runkosarja"
 TAMPERE_TEAMS = {"Ilves", "Tappara"}
+# The feed's name for Nokia Arena. Games in the old Tampereen jäähalli are not
+# comparable: a sell-out in a smaller hall is not a derby signal for this arena.
+LIIGA_ARENA_NAME = "Tampereen Kansi Areena"
+LIIGA_DERBY_SEASONS = 4  # completed seasons before the current one
 
 
 def fetch_liiga():
@@ -260,6 +267,51 @@ def fetch_liiga():
     except Exception as exc:  # noqa: BLE001 - sports feed failure must not kill the build
         log(f"[sports] fetch failed: {exc}")
         return [], f"FAILED: {exc}", [], []
+
+
+def fetch_liiga_derby_history(seasons=LIIGA_DERBY_SEASONS):
+    """Completed Tampere home games at the current arena from earlier seasons.
+
+    The current season holds only a couple of derbies, too few to fit anything. The
+    same public game list carries reported attendance for earlier seasons, so the
+    derby uplift is measured on dozens of games instead of those two. Each season is
+    fetched separately and a failure is logged without killing the build; the model
+    then simply keeps the plain estimate.
+    """
+    today = dt.datetime.now(TZ).date()
+    current = today.year + (1 if today.month >= 8 else 0)
+    out = []
+    for season in range(current - seasons, current):
+        try:
+            req = urllib.request.Request(LIIGA_URL.format(season=season),
+                                         headers={"User-Agent": "kilinkolin/0.8 (+https://github.com/zakker111)"})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                games = json.loads(r.read().decode("utf-8"))
+            if not isinstance(games, list):
+                raise ValueError("unexpected game list")
+        except Exception as exc:  # noqa: BLE001 - history is an enhancement, not a gate
+            log(f"[sports] {season} derby history failed: {exc}")
+            continue
+        for g in games:
+            rink = g.get("iceRink") or {}
+            home = (g.get("homeTeam") or {}).get("teamName") or ""
+            away = (g.get("awayTeam") or {}).get("teamName") or ""
+            if home not in TAMPERE_TEAMS or (rink.get("name") or "") != LIIGA_ARENA_NAME:
+                continue
+            spectators = g.get("spectators")
+            try:
+                spectators = int(spectators) if spectators is not None else 0
+            except (TypeError, ValueError):
+                spectators = 0
+            if not (g.get("ended") and spectators > 0):
+                continue
+            out.append({"season": season, "date": (g.get("start") or "")[:10],
+                        "home": home, "away": away, "spectators": spectators,
+                        "derby": away in TAMPERE_TEAMS})
+    derbies = sum(1 for g in out if g["derby"])
+    log(f"[sports] derby history: {derbies} derbies in {len(out) - derbies} other home games "
+        f"from {seasons} earlier seasons")
+    return out
 
 
 # ------------------------------------------------------------- normalising
@@ -524,16 +576,20 @@ def attendance_est(cap, category, sub, interest, ev, fill_override=None):
             "spread": spread}
 
 
-def apply_liiga_draw(att, title, cap, factors=None):
+def apply_liiga_draw(att, title, cap, factors=None, derby=None):
     """Scale a hockey attendance band by the away team's measured draw.
 
     Only the mid is the model's anchor; the band keeps its shape and is clamped to the
     event's capacity. A team without a published draw factor (or a title that does not
-    name one) leaves the estimate untouched.
+    name one) leaves the estimate untouched. A Tampere derby — both teams from Tampere —
+    also carries the multiplier measured on completed derbies in earlier seasons.
     """
     factors = LIIGA_DRAW if factors is None else factors
-    away = liiga_opponent(title)
+    derby = LIIGA_DERBY_FACTOR if derby is None else derby
+    home, away = liiga_home_away(title)
     factor = factors.get(away, 1.0) if away else 1.0
+    if home in TAMPERE_TEAMS and away in TAMPERE_TEAMS:
+        factor *= derby
     if factor == 1.0 or att.get("mid") is None:
         return att
     mid = int(round(att["mid"] * factor))
@@ -569,27 +625,33 @@ def fill_source(e, calibration):
     if e.get("category") == "sports" and e.get("sub") == "hockey":
         liiga = (calibration or {}).get("liiga") or {}
         if liiga.get("status") == "FITTED":
-            draw = (liiga.get("opponent_draw") or {})
-            if draw.get("status") == "FITTED":
-                return (f"fitted on {liiga['sample']} Liiga games with reported attendance "
-                        "and the opponent's away draw")
-            return f"fitted on {liiga['sample']} Liiga games with reported attendance"
+            extra = ""
+            if (liiga.get("opponent_draw") or {}).get("status") == "FITTED":
+                extra += " and the opponent's away draw"
+            if (liiga.get("derby") or {}).get("status") == "FITTED":
+                extra += " and the measured derby factor"
+            return f"fitted on {liiga['sample']} Liiga games with reported attendance{extra}"
         if liiga.get("status") == "PRIOR":
             return "hockey prior (the fitted factor did not beat the prior)"
         return "hockey prior (not enough reported attendance to fit)"
     return "category prior"
 
 
-def liiga_opponent(title):
-    """The away team from a Liiga fixture title (the feed writes "Ilves – Tappara")."""
+def liiga_home_away(title):
+    """Both teams from a Liiga fixture title (the feed writes "Ilves – Tappara")."""
     for dash in (" – ", " - "):
         if dash in (title or ""):
-            away = title.split(dash, 1)[1].strip()
-            return away or None
-    return None
+            home, away = title.split(dash, 1)
+            return home.strip() or None, away.strip() or None
+    return None, None
 
 
-def calibrate_liiga(observations, alias_idx, league_games=None):
+def liiga_opponent(title):
+    """The away team from a Liiga fixture title."""
+    return liiga_home_away(title)[1]
+
+
+def calibrate_liiga(observations, alias_idx, league_games=None, history_games=None):
     """Fit the hockey fill factor to realized Liiga attendance and backtest it.
 
     The production factor is fitted on every completed game with reported spectators. The
@@ -602,8 +664,12 @@ def calibrate_liiga(observations, alias_idx, league_games=None):
     the league beat the hosting arena's usual attendance. It is adopted only when the same
     leave-one-out backtest improves, so a weak or noisy draw index changes nothing. Both
     the factors and the with/without error are published.
+
+    A Tampere derby gets a multiplier measured on completed derbies from earlier seasons:
+    the current build has at most a couple, too few to fit. It is a measured ratio, not a
+    parameter tuned on this season's games, and is published with its sample and seasons.
     """
-    global LIIGA_DRAW
+    global LIIGA_DRAW, LIIGA_DERBY_FACTOR
     prior = FILL.get("hockey", 0.85)
     venue = resolve_venue("Nokia Arena", alias_idx, VENUES)
     samples = []
@@ -616,11 +682,15 @@ def calibrate_liiga(observations, alias_idx, league_games=None):
             }
             cap = event_capacity(ev, venue)
             interest = interest_score(ev, cap, "sports", "hockey", venue)
+            home, away = liiga_home_away(obs["title"])
             samples.append({"actual": int(obs["spectators"]), "cap": cap,
                             "interest": interest, "ev": ev,
-                            "away": liiga_opponent(obs["title"])})
+                            "home": home, "away": away,
+                            "derby": home in TAMPERE_TEAMS and away in TAMPERE_TEAMS})
 
     draw = calib.opponent_draw(league_games or [])
+    derby = calib.derby_factor(history_games or [])
+    derby_factor = (derby or {}).get("factor", 1.0)
     base = {
         "source": "Liiga public game list",
         "metric": "reported spectators",
@@ -630,21 +700,38 @@ def calibrate_liiga(observations, alias_idx, league_games=None):
         "status": "UNAVAILABLE" if not samples else "INSUFFICIENT",
         "method": "one hockey fill factor, fitted by mean absolute percentage error; "
                   "an away-team draw is added only when it lowers the same leave-one-out MAPE; "
+                  "a measured derby factor applies to Tampere derbies; "
                   "it replaces the prior only when that error beats the prior's; "
                   "the published error is leave-one-out",
     }
+    if derby:
+        base["derby"] = {
+            "status": "FITTED",
+            "arena": LIIGA_ARENA_NAME,
+            "factor": derby["factor"],
+            "sample": derby["sample"],
+            "seasons": derby["seasons"],
+            "shrink": derby["shrink"],
+            "method": "completed Tampere derbies at this arena against the same home team's "
+                      "non-derby home mean that season, geometric mean shrunk toward 1 by 2 "
+                      "games; fitted only on earlier seasons, never on the current season's "
+                      "derbies",
+        }
     if samples:
         base["from"] = min(s["ev"]["date"] for s in samples)
         base["to"] = max(s["ev"]["date"] for s in samples)
     if len(samples) < 8:
         LIIGA_DRAW = {}
+        LIIGA_DERBY_FACTOR = derby_factor
         return base
 
     factors = (draw or {}).get("factors") or {}
 
-    def predict(sample, factor, use_draw=False, fold_factors=None):
+    def predict(sample, factor, use_draw=False, fold_factors=None, use_derby=True):
         mid = attendance_est(sample["cap"], "sports", "hockey", sample["interest"],
                              sample["ev"], fill_override=factor)["mid"]
+        if use_derby and sample.get("derby"):
+            mid *= derby_factor
         if use_draw:
             applied = factors if fold_factors is None else fold_factors
             mid *= applied.get(sample["away"], 1.0)
@@ -713,10 +800,26 @@ def calibrate_liiga(observations, alias_idx, league_games=None):
             base["status"] = "PRIOR"
     if chosen_loo:
         base.update(chosen_loo)
+    # The derby factor comes from earlier seasons, so this season's completed derbies
+    # are a true out-of-sample check: publish both errors instead of claiming the gap
+    # is gone. They are never used to fit the factor.
+    derby_samples = [s for s in samples if s["derby"]]
+    if derby and derby_samples:
+        without = sum(abs(predict(s, fitted, use_derby=False) - s["actual"]) / s["actual"]
+                      for s in derby_samples) / len(derby_samples)
+        with_factor = sum(abs(predict(s, fitted) - s["actual"]) / s["actual"]
+                          for s in derby_samples) / len(derby_samples)
+        base["derby"]["current_season"] = {
+            "sample": len(derby_samples),
+            "mape_without": round(without, 3),
+            "mape_with": round(with_factor, 3),
+            "note": "completed derbies this season, not used to fit the factor",
+        }
     FILL["hockey"] = fitted
     base["fitted_fill"] = round(fitted, 3)
     base["prior_mape"] = round(prior_mape, 3)
     LIIGA_DRAW = dict(factors) if draw_adopted else {}
+    LIIGA_DERBY_FACTOR = derby_factor
     return base
 
 
@@ -1259,7 +1362,9 @@ def build(mode="full", with_samples=False):
     # data/seed_events.json holds SAMPLE placeholders only; they are never published
     seed = load_json(os.path.join(ROOT, "data", "seed_events.json")) if with_samples else {"events": []}
     sports_rows, sports_status, liiga_observations, liiga_games = fetch_liiga()
-    calibration = {"liiga": calibrate_liiga(liiga_observations, alias_idx, liiga_games)}
+    liiga_history = fetch_liiga_derby_history()
+    calibration = {"liiga": calibrate_liiga(liiga_observations, alias_idx, liiga_games,
+                                            liiga_history)}
     student_rows, student_status = kide_rows(alias_idx)
     # kide_rows can add a venue whose location came from the product detail endpoint;
     # include those names before the student rows are resolved a second time.
@@ -1394,7 +1499,7 @@ def build(mode="full", with_samples=False):
         else:
             att = attendance_est(cap, e["category"], e["sub"], interest, e)
             if (not e.get("seed") and e["category"] == "sports" and e["sub"] == "hockey"
-                    and LIIGA_DRAW):
+                    and (LIIGA_DRAW or LIIGA_DERBY_FACTOR != 1.0)):
                 att = apply_liiga_draw(att, e.get("title"), cap)
         if isinstance(e.get("max_participants"), int) and e["max_participants"] > 0:
             city_capacity["events_with_published_capacity"] += 1

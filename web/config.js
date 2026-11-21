@@ -3,8 +3,8 @@ window.KILINKOLIN = {
   APP_NAME: "Kilinkolin",
   TAGLINE: "Estimated crowd flow for events in Tampere.",
   CITY: "tampere",
-  APP_VERSION: "0.20.6",
-  MODEL_VERSION: "2026.11.17",
+  APP_VERSION: "0.20.7",
+  MODEL_VERSION: "2026.11.18",
   SCHEMA_VERSION: 3,
 
   /* Raster basemap. Any XYZ tile template works; no API key needed.

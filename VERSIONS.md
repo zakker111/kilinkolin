@@ -2,6 +2,30 @@
 
 ## App
 
+### 0.20.7 — 2026-11-21
+Tampere derbies get a factor measured on earlier seasons, not on the two games it fixes.
+
+- Fixed: the opponent draw cannot see a Tampere derby — both teams are the same club pair, not
+  an away team that draws above average — so Ilves–Tappara stayed at about half its reported
+  crowd (≈6,000 against 11,508 and 12,082).
+- Added: `calibration.liiga.derby`. Each completed derby at the current arena in the four
+  seasons before this one is expressed against its home team's non-derby home mean that season,
+  so arena size and season level cancel; the ratios are averaged geometrically and shrunk toward
+  1 by 2 games. That is 24 derbies from 2023–2026 and a factor of 1.578, applied only when both
+  teams are Tampere's. No derby from this season was used to fit it.
+- Out of sample: on this season's two completed derbies the estimate's MAPE falls from 46.2% to
+  15.2%, and both reported crowds now fall inside the published ±22% band. The check is
+  published beside the factor as `derby.current_season`, with the note that those games were not
+  used to fit it.
+- Limits: the factor is a ratio to ordinary home crowds, not a sell-out rule, and the shrunk
+  value deliberately sits below the recent 11,000–12,700 derby crowds; 24 games cannot separate
+  a derby effect from a particularly good season. The estimate is still `≈` with its band.
+- Docs: the estimate panel and footer name the derby factor with its sample; `AGENTS.md` records
+  the contract and `README.md` the provenance.
+- Verified: `validate.py`, 36 Python tests (four new for the derby factor, its refusals and the
+  out-of-sample publication), the CI browser suite (30 checks, including the panel and footer
+  notes) and a local full build with the factor applied to the two upcoming derbies.
+
 ### 0.20.6 — 2026-11-21
 Sharper Liiga estimates: the away team's measured draw.
 
@@ -917,9 +941,10 @@ First working build.
 
 ## Data & model
 
-- `model_version`: **2026.11.17** — Liiga-fitted hockey fill plus an away-team draw (each
+- `model_version`: **2026.11.18** — Liiga-fitted hockey fill plus an away-team draw (each
   opponent's away crowds relative to arena means, shrunk toward 1, adopted only when the
-  leave-one-out backtest improves), other categories use priors;
+  leave-one-out backtest improves) and a Tampere-derby factor measured on 24 completed derbies
+  from the four earlier seasons, other categories use priors;
   gravity β = 1.6, impedance from distance/speed approximation, class-based mode adjustment;
   event capacity from published participant counts and Kide practice keywords, a venue-size
   class prior, district transit corridors, and a real end minute when the source publishes one.

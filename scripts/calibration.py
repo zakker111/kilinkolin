@@ -88,6 +88,44 @@ def opponent_draw(games, shrink=4.0, min_appearances=8, low=0.8, high=1.3):
             "shrink": shrink, "min_appearances": min_appearances}
 
 
+def derby_factor(games, shrink=2.0, min_derbies=12, low=1.0, high=2.0):
+    """How much a Tampere derby draws above the same team's other home games.
+
+    ``games`` are Tampere home games at the current arena, each with ``season``,
+    ``home``, ``away``, positive ``spectators`` and a ``derby`` flag (both teams are
+    Tampere's). Each derby is expressed against its home team's non-derby home mean in
+    the same season, so a season's overall level and arena size cancel; the ratios are
+    averaged geometrically, shrunk toward 1.0 (no derby effect) by ``shrink``
+    pseudo-games, and clamped. This is measured on complete earlier seasons, never on
+    the two derbies the current build happens to contain.
+    """
+    non_derby = defaultdict(lambda: defaultdict(list))
+    derbies = []
+    for g in games or []:
+        spectators = g.get("spectators")
+        if not g.get("home") or not isinstance(spectators, (int, float)) or spectators <= 0:
+            continue
+        if g.get("derby"):
+            derbies.append(g)
+        else:
+            non_derby[g.get("season")][g["home"]].append(spectators)
+    ratios, seasons = [], set()
+    for g in derbies:
+        base = non_derby.get(g.get("season"), {}).get(g["home"]) or []
+        if len(base) < 5:
+            continue  # too few ordinary home games to know that season's level
+        ratios.append(math.log(g["spectators"] / (sum(base) / len(base))))
+        seasons.add(g.get("season"))
+    if len(ratios) < min_derbies:
+        return None
+    factor = math.exp(sum(ratios) / (len(ratios) + shrink))
+    if factor <= 1.0:
+        return None  # no measured derby uplift: keep the plain estimate rather than claim one
+    return {"factor": round(min(high, max(low, factor)), 3),
+            "sample": len(ratios), "seasons": sorted(s for s in seasons if s is not None),
+            "shrink": shrink, "min_derbies": min_derbies}
+
+
 def summarise(actuals, predictions):
     """Aggregate backtest errors and bias for one set of observations."""
     errors, signed = [], []

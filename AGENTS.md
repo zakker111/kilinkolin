@@ -21,7 +21,7 @@ Not a fork of Tampere Keikat — it reads that project's published feed. See `NO
 
 `APP_VERSION` lives in `web/config.js`. Every release also gets a top entry in `VERSIONS.md`, a
 line in `README.md` and a note in `TODO.md`; keep those in step when the site changes.
-`MODEL_VERSION` (currently 2026.11.17) lives in `scripts/build.py` and `web/config.js` and changes
+`MODEL_VERSION` (currently 2026.11.18) lives in `scripts/build.py` and `web/config.js` and changes
 only when the model does. `SCHEMA_VERSION` is 3; event positions 0–6 are still frozen.
 
 ## Hard rules
@@ -178,6 +178,10 @@ suite rather than asserting a new count.
 `opponent_draw` block: per-away-team factors from reported attendance at every completed league
 arena, shrunk toward 1 and published with the with/without leave-one-out error. `build.py`
 applies those same factors to hockey estimates; never hand-tune a factor or invent a team rank.
+`calibration.liiga.derby` is the Tampere-derby multiplier: completed derbies at the current arena
+from the four seasons before this one, each against its home team's non-derby home mean that
+season, shrunk toward 1. It is applied only when both teams are Tampere's, is never fitted on the
+current season's derbies, and publishes that season's completed games as an out-of-sample error.
 
 `legs[]` is what the map draws: `{key, name, share, people, mode, km, min}`. `key` resolves into
 `web/geo/routes.json`, a cache of real pedestrian geometry (`venue|hub:<id>` or

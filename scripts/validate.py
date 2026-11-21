@@ -197,6 +197,27 @@ def main():
                     else:
                         if not 0 <= value <= 2:
                             errors.append(f"Liiga opponent draw {key} is implausible: {value!r}")
+        derby = liiga.get("derby")
+        if derby is not None:
+            if not isinstance(derby, dict):
+                errors.append("Liiga derby calibration is not an object")
+            else:
+                if derby.get("status") != "FITTED":
+                    errors.append(f"Liiga derby calibration has status {derby.get('status')!r}")
+                try:
+                    factor = float(derby.get("factor"))
+                except (TypeError, ValueError):
+                    errors.append(f"Liiga derby factor is invalid: {derby.get('factor')!r}")
+                else:
+                    if not 1.0 <= factor <= 2.0:
+                        errors.append(f"Liiga derby factor is implausible: {factor!r}")
+                sample = derby.get("sample")
+                if not isinstance(sample, int) or sample < 12:
+                    errors.append(f"Liiga derby factor is fitted on only {sample!r} games")
+                seasons = derby.get("seasons")
+                if not isinstance(seasons, list) or not seasons:
+                    errors.append(f"Liiga derby factor has no seasons: {seasons!r}")
+
     city_capacity = calibration.get("city_capacity") or {}
     competition = calibration.get("competition") or {}
     tba_start = calibration.get("tba_start") or {}
