@@ -748,6 +748,21 @@ test.describe("calibration states", () => {
     const why = page.locator("#panelDetail .pd-why");
     await expect(why).toContainText("did not beat the prior on the backtest");
     await expect(why).not.toContainText("Backtest:");
+    await expect(why).not.toContainText("Opponent draw applied");
     await expect(page.locator("#calibrationNote")).toContainText("did not beat the prior on the backtest");
+    await expect(page.locator("#calibrationNote")).not.toContainText("opponent's away draw");
+  });
+
+  test("an adopted opponent draw is named in the estimate panel and the footer", async ({ page }) => {
+    await openHockeyWithCalibration(page, (cal) => {
+      Object.assign(cal, {
+        status: "FITTED", sample: 20, fitted_fill: 0.4,
+        median_ape: 0.1, bias: -0.1, within_20pct: 0.6,
+        opponent_draw: { status: "FITTED", sample: 200 },
+      });
+    });
+    const why = page.locator("#panelDetail .pd-why");
+    await expect(why).toContainText("Opponent draw applied from 200 league games.");
+    await expect(page.locator("#calibrationNote")).toContainText("Each opponent's away draw is applied.");
   });
 });

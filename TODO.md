@@ -2,6 +2,10 @@
 
 ## Done
 
+- [x] test: the opponent-draw UI branch is asserted in a browser — with `opponent_draw` FITTED the
+      estimate panel names the league-game draw and the footer says it is applied; a PRIOR
+      calibration is asserted to leave both notes out
+
 - [x] 0.20.6 sharper Liiga estimates: hockey attendance multiplies the fitted fill by an
       away-team draw measured from reported attendance across the league's completed games,
       adopted only when it lowers the leave-one-out error (MAPE 0.221 → 0.166, median 0.191 →
