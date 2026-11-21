@@ -367,6 +367,9 @@
         test = `Backtest: ${n(liiga.sample)} completed Liiga games with reported spectators; ` +
           `leave-one-out median error ${pct(liiga.median_ape)}, bias ${liiga.bias >= 0 ? "+" : ""}${pct(liiga.bias)}` +
           ` (${liiga.bias >= 0 ? "over" : "under"}estimates), ${pct(liiga.within_20pct)} within ±20%.`;
+        if (liiga.opponent_draw && liiga.opponent_draw.status === "FITTED") {
+          test += ` Opponent draw applied from ${n(liiga.opponent_draw.sample)} league games.`;
+        }
       } else if (liiga.status === "PRIOR" && liiga.sample) {
         test = `Calibration: ${n(liiga.sample)} completed Liiga games with reported spectators; ` +
           `the fitted factor did not beat the prior on the backtest, so the prior is kept.`;
@@ -608,10 +611,12 @@
       const cityNote = " City maxParticipants is a cap, not measured attendance.";
       if (liiga && liiga.status === "FITTED" && liiga.sample) {
         const bias = Math.round((liiga.bias || 0) * 100);
+        const drawNote = liiga.opponent_draw && liiga.opponent_draw.status === "FITTED"
+          ? " Each opponent's away draw is applied." : "";
         calNote.textContent =
           `Calibration: ${liiga.sample} completed Liiga games with reported attendance; ` +
           `leave-one-out median error ${Math.round(liiga.median_ape * 100)}%, ` +
-          `bias ${bias >= 0 ? "+" : ""}${bias}%.` + cityNote;
+          `bias ${bias >= 0 ? "+" : ""}${bias}%.` + drawNote + cityNote;
       } else if (liiga && liiga.status === "PRIOR" && liiga.sample) {
         calNote.textContent =
           `Calibration: ${liiga.sample} completed Liiga games; the fitted factor did not beat the ` +

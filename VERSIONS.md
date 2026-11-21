@@ -2,6 +2,28 @@
 
 ## App
 
+### 0.20.6 — 2026-11-21
+Sharper Liiga estimates: the away team's measured draw.
+
+- Changed: a hockey estimate now multiplies the calibrated fill by an opponent draw — how much
+  that away team's crowds beat or trail the average attendance of the arenas that hosted them.
+  Both are fitted on the Liiga game list's reported spectators, the only attendance in the build.
+- Method: each away team's completed games anywhere in the league are expressed as ratios to
+  their arena's mean attendance, averaged geometrically and shrunk toward 1 by 4 pseudo-games;
+  a team needs at least 8 away games, and factors are clamped to 0.8–1.3. The draw is adopted
+  only when its leave-one-out MAPE beats the same model without it, and the published with-draw
+  error refits the draw without the held-out game just as the fill is refitted. The factors,
+  appearances and both errors are published in `calibration.liiga.opponent_draw`.
+- Result on the 22 completed Tampere home games (and about 200 completed league games) in this
+  build: leave-one-out MAPE 0.221 → 0.166, median error 0.191 → 0.103, within ±20% 50% → 59%,
+  bias −9% → −12%. Typical and large-miss errors shrink; the mid now sits slightly lower on
+  average. If a later build's draw does not win the backtest it is not applied, and the previous
+  plain fit stays.
+- Docs: the estimate panel says when an opponent draw is applied and where it came from; the
+  honesty note keeps the calibrated number an estimate, not a measurement.
+- Verified: `validate.py`, 32 Python tests (six new for the draw factors, the gate and the band
+  scaling) and the browser suite in CI.
+
 ### 0.20.5 — 2026-11-20
 One slot everywhere: the opening view, the hour label, the slider and the chip agree.
 
@@ -895,7 +917,9 @@ First working build.
 
 ## Data & model
 
-- `model_version`: **2026.11.16** — Liiga-fitted hockey fill, other categories use priors;
+- `model_version`: **2026.11.17** — Liiga-fitted hockey fill plus an away-team draw (each
+  opponent's away crowds relative to arena means, shrunk toward 1, adopted only when the
+  leave-one-out backtest improves), other categories use priors;
   gravity β = 1.6, impedance from distance/speed approximation, class-based mode adjustment;
   event capacity from published participant counts and Kide practice keywords, a venue-size
   class prior, district transit corridors, and a real end minute when the source publishes one.

@@ -9,7 +9,9 @@ parameters on a twenty-game sample would look precise without being reliable.
 """
 from __future__ import annotations
 
+import math
 import statistics
+from collections import defaultdict
 
 
 def absolute_percentage_error(actual, predicted):
@@ -41,6 +43,49 @@ def fit_single_factor(samples, predict, prior, low=0.15, high=1.0, step=0.005):
                 best = candidate
         factor += step
     return best
+
+
+def opponent_draw(games, shrink=4.0, min_appearances=8, low=0.8, high=1.3):
+    """How much an away team lifts a crowd above its arena's usual attendance.
+
+    ``games`` are completed games anywhere in the league with ``rink``, ``away`` and
+    positive ``spectators``. Each away team's crowds are expressed as ratios to the
+    mean attendance of the arena that hosted them, averaged geometrically, then
+    shrunk toward 1.0 (no effect) by ``shrink`` pseudo-games: a team seen a handful of
+    times cannot swing the estimate. Teams with fewer than ``min_appearances`` away
+    games keep no factor (the caller treats a missing team as 1.0), and the result is
+    clamped to ``low``–``high`` so one odd arena cannot dominate.
+
+    This is a real published-attendance signal — the same game list the Liiga
+    calibration already reads — not a hand-written team ranking.
+    """
+    by_rink = defaultdict(list)
+    for g in games or []:
+        rink, away, spectators = g.get("rink"), g.get("away"), g.get("spectators")
+        if not rink or not away or not isinstance(spectators, (int, float)) or spectators <= 0:
+            continue
+        by_rink[rink].append(spectators)
+    if not by_rink:
+        return None
+    means = {rink: sum(vals) / len(vals) for rink, vals in by_rink.items()}
+    logs, used = defaultdict(list), 0
+    for g in games or []:
+        rink, away, spectators = g.get("rink"), g.get("away"), g.get("spectators")
+        if not rink or not away or not isinstance(spectators, (int, float)) or spectators <= 0:
+            continue
+        if means.get(rink, 0) <= 0:
+            continue
+        logs[away].append(math.log(spectators / means[rink]))
+        used += 1
+    factors, appearances = {}, {}
+    for team, vals in logs.items():
+        appearances[team] = len(vals)
+        if len(vals) < min_appearances:
+            continue
+        factor = math.exp(sum(vals) / (len(vals) + shrink))
+        factors[team] = round(min(high, max(low, factor)), 3)
+    return {"factors": factors, "appearances": appearances, "games": used,
+            "shrink": shrink, "min_appearances": min_appearances}
 
 
 def summarise(actuals, predictions):

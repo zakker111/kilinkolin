@@ -2,6 +2,11 @@
 
 ## Done
 
+- [x] 0.20.6 sharper Liiga estimates: hockey attendance multiplies the fitted fill by an
+      away-team draw measured from reported attendance across the league's completed games,
+      adopted only when it lowers the leave-one-out error (MAPE 0.221 → 0.166, median 0.191 →
+      0.103 on the 22-game sample); factors and both errors published with the calibration
+
 - [x] test: every published day bundle's build-time `people` curve is recomputed slot by slot
       against `KMap.dayPeople()`, so the Python and browser enRoute rules cannot drift apart
       without CI failing

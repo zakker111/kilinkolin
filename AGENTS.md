@@ -21,7 +21,7 @@ Not a fork of Tampere Keikat — it reads that project's published feed. See `NO
 
 `APP_VERSION` lives in `web/config.js`. Every release also gets a top entry in `VERSIONS.md`, a
 line in `README.md` and a note in `TODO.md`; keep those in step when the site changes.
-`MODEL_VERSION` (currently 2026.11.16) lives in `scripts/build.py` and `web/config.js` and changes
+`MODEL_VERSION` (currently 2026.11.17) lives in `scripts/build.py` and `web/config.js` and changes
 only when the model does. `SCHEMA_VERSION` is 3; event positions 0–6 are still frozen.
 
 ## Hard rules
@@ -173,6 +173,11 @@ suite rather than asserting a new count.
   The build emits `start_options` and `start_window`; `map.js` averages the curves over the
   options. Do not collapse a TBA event back to one 19:00 arrival peak. A TBA row is not marked
   "occurring now" because it has no precise start.
+
+`calibration.liiga` carries the fitted hockey fill and, only when the backtest adopts it, an
+`opponent_draw` block: per-away-team factors from reported attendance at every completed league
+arena, shrunk toward 1 and published with the with/without leave-one-out error. `build.py`
+applies those same factors to hockey estimates; never hand-tune a factor or invent a team rank.
 
 `legs[]` is what the map draws: `{key, name, share, people, mode, km, min}`. `key` resolves into
 `web/geo/routes.json`, a cache of real pedestrian geometry (`venue|hub:<id>` or

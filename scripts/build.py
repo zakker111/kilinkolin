@@ -31,7 +31,7 @@ WEB = os.path.join(ROOT, "web")
 GEO = os.path.join(WEB, "geo")
 
 KEIKAT_URL = "https://zakker111.github.io/tampere-keikat/data.json"
-MODEL_VERSION = "2026.11.16"
+MODEL_VERSION = "2026.11.17"
 SCHEMA_VERSION = 3
 FLOWS_SCHEMA_VERSION = 2
 COMPETITION_FLOOR = 0.05  # no event loses more than 95% of its independent demand
@@ -77,6 +77,10 @@ FILL = {
 
 CATEGORY_FALLBACK_FILL = {"gigs": 0.55, "sports": 0.60, "student": 0.75, "stage": 0.65,
                           "culture": 0.40, "community": 0.45, "other": 0.45}
+
+# Away team -> attendance multiplier, set by calibrate_liiga() only when the opponent
+# draw beats the plain fit on the published backtest; empty means the plain model.
+LIIGA_DRAW = {}
 
 ARRIVAL = {
     "A": [(-120, .02), (-90, .08), (-60, .22), (-45, .28), (-30, .24), (-15, .12), (0, .04)],
@@ -206,15 +210,29 @@ def fetch_liiga():
             raise ValueError("unexpected game list")
         rows = []
         observations = []
+        league_games = []
         for g in games:
             rink = g.get("iceRink") or {}
             home = (g.get("homeTeam") or {}).get("teamName") or ""
             away = (g.get("awayTeam") or {}).get("teamName") or ""
-            if home not in TAMPERE_TEAMS or (rink.get("city") or "").upper() != "TAMPERE":
-                continue
             try:
                 start = dt.datetime.fromisoformat(g["start"].replace("Z", "+00:00")).astimezone(ZoneInfo("Europe/Helsinki"))
             except (KeyError, ValueError):
+                continue
+            spectators = g.get("spectators")
+            try:
+                spectators = int(spectators) if spectators is not None else 0
+            except (TypeError, ValueError):
+                spectators = 0
+            # Every finished game is a real attendance observation for how much its
+            # away team draws, at whatever arena hosted it; only the Tampere home
+            # games become rows and the reported-attendance calibration sample.
+            if g.get("ended") and spectators > 0 and rink.get("name"):
+                league_games.append({
+                    "rink": rink["name"], "home": home, "away": away,
+                    "spectators": spectators, "date": start.date().isoformat(),
+                })
+            if home not in TAMPERE_TEAMS or (rink.get("city") or "").upper() != "TAMPERE":
                 continue
             gametime = g.get("gameTime")
             if not isinstance(gametime, (int, float)):
@@ -225,11 +243,6 @@ def fetch_liiga():
                 # real end only when the feed carried it, otherwise fall back to the
                 # planned playing time so we are not silently wrong about event length
                 end_min = start.hour * 60 + start.minute + gametime / 60.0
-            spectators = g.get("spectators")
-            try:
-                spectators = int(spectators) if spectators is not None else 0
-            except (TypeError, ValueError):
-                spectators = 0
             if g.get("ended") and spectators > 0:
                 observations.append({
                     "date": start.date().isoformat(), "time": start.strftime("%H:%M"),
@@ -241,11 +254,12 @@ def fetch_liiga():
                 end_min,
             ])
         log(f"[sports] fetched {len(rows)} Tampere home fixtures, "
-            f"{len(observations)} with reported attendance")
-        return rows, "OK", observations
+            f"{len(observations)} with reported attendance, "
+            f"{len(league_games)} league games for opponent draw")
+        return rows, "OK", observations, league_games
     except Exception as exc:  # noqa: BLE001 - sports feed failure must not kill the build
         log(f"[sports] fetch failed: {exc}")
-        return [], f"FAILED: {exc}", []
+        return [], f"FAILED: {exc}", [], []
 
 
 # ------------------------------------------------------------- normalising
@@ -510,6 +524,26 @@ def attendance_est(cap, category, sub, interest, ev, fill_override=None):
             "spread": spread}
 
 
+def apply_liiga_draw(att, title, cap, factors=None):
+    """Scale a hockey attendance band by the away team's measured draw.
+
+    Only the mid is the model's anchor; the band keeps its shape and is clamped to the
+    event's capacity. A team without a published draw factor (or a title that does not
+    name one) leaves the estimate untouched.
+    """
+    factors = LIIGA_DRAW if factors is None else factors
+    away = liiga_opponent(title)
+    factor = factors.get(away, 1.0) if away else 1.0
+    if factor == 1.0 or att.get("mid") is None:
+        return att
+    mid = int(round(att["mid"] * factor))
+    low = int(round(att["low"] * factor))
+    high = int(round(att["high"] * factor))
+    if cap:
+        mid, high = min(mid, int(cap)), min(high, int(cap))
+    return {**att, "low": min(low, mid), "mid": mid, "high": max(high, mid)}
+
+
 def capacity_source(e, venue):
     """Human-readable provenance for the capacity used by the estimate."""
     mp = e.get("max_participants")
@@ -535,6 +569,10 @@ def fill_source(e, calibration):
     if e.get("category") == "sports" and e.get("sub") == "hockey":
         liiga = (calibration or {}).get("liiga") or {}
         if liiga.get("status") == "FITTED":
+            draw = (liiga.get("opponent_draw") or {})
+            if draw.get("status") == "FITTED":
+                return (f"fitted on {liiga['sample']} Liiga games with reported attendance "
+                        "and the opponent's away draw")
             return f"fitted on {liiga['sample']} Liiga games with reported attendance"
         if liiga.get("status") == "PRIOR":
             return "hockey prior (the fitted factor did not beat the prior)"
@@ -542,7 +580,16 @@ def fill_source(e, calibration):
     return "category prior"
 
 
-def calibrate_liiga(observations, alias_idx):
+def liiga_opponent(title):
+    """The away team from a Liiga fixture title (the feed writes "Ilves – Tappara")."""
+    for dash in (" – ", " - "):
+        if dash in (title or ""):
+            away = title.split(dash, 1)[1].strip()
+            return away or None
+    return None
+
+
+def calibrate_liiga(observations, alias_idx, league_games=None):
     """Fit the hockey fill factor to realized Liiga attendance and backtest it.
 
     The production factor is fitted on every completed game with reported spectators. The
@@ -550,7 +597,13 @@ def calibrate_liiga(observations, alias_idx):
     so the error is not the same in-sample fit that produced the factor. The fitted factor
     replaces the prior only when that out-of-sample error beats the prior's. If there are
     fewer than eight observations, the prior stays.
+
+    The fit may also use an opponent draw: how much each away team's crowds elsewhere in
+    the league beat the hosting arena's usual attendance. It is adopted only when the same
+    leave-one-out backtest improves, so a weak or noisy draw index changes nothing. Both
+    the factors and the with/without error are published.
     """
+    global LIIGA_DRAW
     prior = FILL.get("hockey", 0.85)
     venue = resolve_venue("Nokia Arena", alias_idx, VENUES)
     samples = []
@@ -564,8 +617,10 @@ def calibrate_liiga(observations, alias_idx):
             cap = event_capacity(ev, venue)
             interest = interest_score(ev, cap, "sports", "hockey", venue)
             samples.append({"actual": int(obs["spectators"]), "cap": cap,
-                            "interest": interest, "ev": ev})
+                            "interest": interest, "ev": ev,
+                            "away": liiga_opponent(obs["title"])})
 
+    draw = calib.opponent_draw(league_games or [])
     base = {
         "source": "Liiga public game list",
         "metric": "reported spectators",
@@ -574,33 +629,94 @@ def calibrate_liiga(observations, alias_idx):
         "fitted_fill": round(prior, 3),
         "status": "UNAVAILABLE" if not samples else "INSUFFICIENT",
         "method": "one hockey fill factor, fitted by mean absolute percentage error; "
-                  "it replaces the prior only when its leave-one-out MAPE is lower; "
+                  "an away-team draw is added only when it lowers the same leave-one-out MAPE; "
+                  "it replaces the prior only when that error beats the prior's; "
                   "the published error is leave-one-out",
     }
     if samples:
         base["from"] = min(s["ev"]["date"] for s in samples)
         base["to"] = max(s["ev"]["date"] for s in samples)
     if len(samples) < 8:
+        LIIGA_DRAW = {}
         return base
 
-    def predict(sample, factor):
-        return attendance_est(sample["cap"], "sports", "hockey", sample["interest"],
-                              sample["ev"], fill_override=factor)["mid"]
+    factors = (draw or {}).get("factors") or {}
 
-    fit = calib.fit_single_factor(samples, predict, prior)
-    prior_mape = sum(abs(predict(s, prior) - s["actual"]) / s["actual"] for s in samples) / len(samples)
-    loo = calib.leave_one_out(samples, predict, prior)
-    if fit and loo and loo["sample"] == len(samples) and loo["mape"] < prior_mape:
-        fitted = fit[0]
-        base["status"] = "FITTED"
-        base["fitted_mape"] = round(fit[1], 3)
-        base.update(loo)
-    else:
-        fitted = prior
-        base["status"] = "PRIOR"
+    def predict(sample, factor, use_draw=False, fold_factors=None):
+        mid = attendance_est(sample["cap"], "sports", "hockey", sample["interest"],
+                             sample["ev"], fill_override=factor)["mid"]
+        if use_draw:
+            applied = factors if fold_factors is None else fold_factors
+            mid *= applied.get(sample["away"], 1.0)
+        return mid
+
+    def predict_plain(sample, factor):
+        return predict(sample, factor, False)
+
+    def predict_draw(sample, factor):
+        return predict(sample, factor, True)
+
+    def leave_one_out_draw():
+        """Leave-one-out with the draw refitted without the held-out game."""
+        actuals, predictions = [], []
+        for i, held in enumerate(samples):
+            fold_games = [g for g in (league_games or [])
+                          if not (g.get("date") == held["ev"]["date"]
+                                  and g.get("away") == held["away"])]
+            fold = calib.opponent_draw(fold_games)
+            fold_factors = (fold or {}).get("factors") or {}
+            train = samples[:i] + samples[i + 1:]
+            fit = calib.fit_single_factor(
+                train, lambda s, f: predict(s, f, True, fold_factors), prior)
+            if not fit:
+                continue
+            actuals.append(held["actual"])
+            predictions.append(predict(held, fit[0], True, fold_factors))
+        return calib.summarise(actuals, predictions)
+
+    prior_mape = sum(abs(predict_plain(s, prior) - s["actual"]) / s["actual"] for s in samples) / len(samples)
+    loo_plain = calib.leave_one_out(samples, predict_plain, prior)
+    fitted, chosen_loo, draw_adopted = prior, None, False
+    if factors:
+        fit_draw = calib.fit_single_factor(samples, predict_draw, prior)
+        loo_draw = leave_one_out_draw()
+        draw_adopted = bool(fit_draw and loo_draw and loo_plain
+                            and loo_draw["mape"] < loo_plain["mape"]
+                            and loo_draw["mape"] < prior_mape)
+        base["opponent_draw"] = {
+            "status": "FITTED" if draw_adopted else "PRIOR",
+            "sample": draw["games"],
+            "shrink": draw["shrink"],
+            "min_appearances": draw["min_appearances"],
+            "factors": factors,
+            "appearances": draw["appearances"],
+            "mape_without": round(loo_plain["mape"], 3) if loo_plain else None,
+            "mape_with": round(loo_draw["mape"], 3) if loo_draw else None,
+            "method": "each away team's away crowds relative to those arenas' mean "
+                      "attendance, shrunk toward 1 by 4 games and clamped to 0.8-1.3; "
+                      "applied only when its leave-one-out MAPE beats the same model "
+                      "without it, and the with-draw error refits the draw without the "
+                      "held-out game just as the fill is refitted",
+        }
+        if draw_adopted:
+            fitted, chosen_loo = fit_draw[0], loo_draw
+            base["status"] = "FITTED"
+            base["fitted_mape"] = round(fit_draw[1], 3)
+    if not draw_adopted:
+        fit = calib.fit_single_factor(samples, predict_plain, prior)
+        loo = calib.leave_one_out(samples, predict_plain, prior)
+        if fit and loo and loo["sample"] == len(samples) and loo["mape"] < prior_mape:
+            fitted, chosen_loo = fit[0], loo
+            base["status"] = "FITTED"
+            base["fitted_mape"] = round(fit[1], 3)
+        else:
+            base["status"] = "PRIOR"
+    if chosen_loo:
+        base.update(chosen_loo)
     FILL["hockey"] = fitted
     base["fitted_fill"] = round(fitted, 3)
     base["prior_mape"] = round(prior_mape, 3)
+    LIIGA_DRAW = dict(factors) if draw_adopted else {}
     return base
 
 
@@ -1142,8 +1258,8 @@ def build(mode="full", with_samples=False):
     feed, music_status = fetch_keikat()
     # data/seed_events.json holds SAMPLE placeholders only; they are never published
     seed = load_json(os.path.join(ROOT, "data", "seed_events.json")) if with_samples else {"events": []}
-    sports_rows, sports_status, liiga_observations = fetch_liiga()
-    calibration = {"liiga": calibrate_liiga(liiga_observations, alias_idx)}
+    sports_rows, sports_status, liiga_observations, liiga_games = fetch_liiga()
+    calibration = {"liiga": calibrate_liiga(liiga_observations, alias_idx, liiga_games)}
     student_rows, student_status = kide_rows(alias_idx)
     # kide_rows can add a venue whose location came from the product detail endpoint;
     # include those names before the student rows are resolved a second time.
@@ -1277,6 +1393,9 @@ def build(mode="full", with_samples=False):
             att = {"low": None, "mid": None, "high": None, "spread": None, "unknown": True}
         else:
             att = attendance_est(cap, e["category"], e["sub"], interest, e)
+            if (not e.get("seed") and e["category"] == "sports" and e["sub"] == "hockey"
+                    and LIIGA_DRAW):
+                att = apply_liiga_draw(att, e.get("title"), cap)
         if isinstance(e.get("max_participants"), int) and e["max_participants"] > 0:
             city_capacity["events_with_published_capacity"] += 1
         cls, zone_rows = gravity(e, venue, ZONES)

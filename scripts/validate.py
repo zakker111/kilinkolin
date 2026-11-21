@@ -163,6 +163,40 @@ def main():
                 errors.append(f"Liiga calibration {key} is implausible: {value!r}")
             if key == "mape" and value < 0:
                 errors.append(f"Liiga calibration mape is negative: {value!r}")
+        draw = liiga.get("opponent_draw")
+        if draw is not None:
+            if not isinstance(draw, dict):
+                errors.append("Liiga opponent_draw is not an object")
+            else:
+                dstatus = draw.get("status")
+                if dstatus not in ("FITTED", "PRIOR"):
+                    errors.append(f"unknown Liiga opponent draw status {dstatus!r}")
+                factors = draw.get("factors")
+                if dstatus == "FITTED" and not factors:
+                    errors.append("Liiga opponent draw is FITTED with no factors")
+                if factors is not None:
+                    if not isinstance(factors, dict) or not factors:
+                        errors.append("Liiga opponent draw has no factors")
+                    else:
+                        for team, factor in factors.items():
+                            try:
+                                factor = float(factor)
+                            except (TypeError, ValueError):
+                                errors.append(f"Liiga opponent draw for {team!r} is invalid: {factor!r}")
+                            else:
+                                if not 0.5 <= factor <= 1.5:
+                                    errors.append(f"Liiga opponent draw for {team!r} is implausible: {factor!r}")
+                for key in ("mape_with", "mape_without"):
+                    value = draw.get(key)
+                    if value is None:
+                        continue
+                    try:
+                        value = float(value)
+                    except (TypeError, ValueError):
+                        errors.append(f"Liiga opponent draw {key} is invalid: {value!r}")
+                    else:
+                        if not 0 <= value <= 2:
+                            errors.append(f"Liiga opponent draw {key} is implausible: {value!r}")
     city_capacity = calibration.get("city_capacity") or {}
     competition = calibration.get("competition") or {}
     tba_start = calibration.get("tba_start") or {}

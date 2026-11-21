@@ -36,6 +36,7 @@ class ModelTest(unittest.TestCase):
         build.VENUES = [VENUE]
         self.addCleanup(self.restore)
         self.addCleanup(setattr, build, "VENUES", [])
+        self.addCleanup(setattr, build, "LIIGA_DRAW", {})
 
     def restore(self):
         build.FILL["hockey"] = self.prior
@@ -87,6 +88,78 @@ class ModelTest(unittest.TestCase):
         self.assertEqual(result["fitted_fill"], self.prior)
         self.assertNotIn("mape", result)
         self.assertNotIn("fitted_mape", result)
+
+    def league(self, big=1.5, small=0.7, n=12):
+        """Completed league games: Big and Small draw above/below each arena's mean."""
+        games = []
+        for i in range(n):
+            games.append({"rink": "Arena A", "away": "Big", "spectators": round(1000 * big)})
+            games.append({"rink": "Arena A", "away": "Small", "spectators": round(1000 * small)})
+            games.append({"rink": "Arena A", "away": "Other", "spectators": 1000})
+            games.append({"rink": "Arena B", "away": "Big", "spectators": round(1000 * big)})
+            games.append({"rink": "Arena B", "away": "Small", "spectators": round(1000 * small)})
+            games.append({"rink": "Arena B", "away": "Other", "spectators": 1000})
+        for i in range(3):
+            games.append({"rink": "Arena B", "away": "Rare", "spectators": 1000})
+        return games
+
+    def hockey_sample(self, day, opponent):
+        ev = {
+            "date": day.isoformat(), "time": "19:00", "title": f"Ilves – {opponent}",
+            "venue": VENUE, "free": False, "hour": 19,
+            "category": "sports", "sub": "hockey", "kind": "sport", "seed": False,
+        }
+        cap = build.event_capacity(ev, VENUE)
+        interest = build.interest_score(ev, cap, "sports", "hockey", VENUE)
+        return ev, cap, interest
+
+    def test_opponent_draw_reads_bigger_and_smaller_away_crowds(self):
+        draw = build.calib.opponent_draw(self.league())
+        self.assertGreater(draw["factors"]["Big"], 1.0)
+        self.assertLess(draw["factors"]["Small"], 1.0)
+        self.assertNotIn("Rare", draw["factors"])
+        self.assertEqual(draw["appearances"]["Rare"], 3)
+
+    def test_opponent_draw_is_clamped(self):
+        draw = build.calib.opponent_draw(self.league(big=3.0, small=0.1))
+        self.assertLessEqual(draw["factors"]["Big"], 1.3)
+        self.assertGreaterEqual(draw["factors"]["Small"], 0.8)
+
+    def test_opponent_name_comes_from_the_fixture_title(self):
+        self.assertEqual(build.liiga_opponent("Ilves – Tappara"), "Tappara")
+        self.assertEqual(build.liiga_opponent("Tappara - Ilves"), "Ilves")
+        self.assertIsNone(build.liiga_opponent("Ilves"))
+
+    def test_opponent_draw_is_adopted_when_it_beats_the_plain_fit(self):
+        league = self.league()
+        factors = build.calib.opponent_draw(league)["factors"]
+        obs = []
+        for i in range(20):
+            opponent = "Big" if i % 2 == 0 else "Small"
+            ev, cap, interest = self.hockey_sample(dt.date(2026, 9, 1) + dt.timedelta(days=i), opponent)
+            mid = build.attendance_est(cap, "sports", "hockey", interest, ev,
+                                       fill_override=self.prior)["mid"]
+            obs.append({"date": ev["date"], "time": ev["time"], "title": ev["title"],
+                        "spectators": round(mid * 0.5 * factors[opponent])})
+        result = build.calibrate_liiga(obs, build.build_alias_index(build.VENUES), league)
+        self.assertEqual(result["opponent_draw"]["status"], "FITTED")
+        self.assertTrue(build.LIIGA_DRAW)
+        self.assertLess(result["mape"], result["opponent_draw"]["mape_without"])
+
+    def test_opponent_draw_is_kept_out_when_it_does_not_beat_the_plain_fit(self):
+        result = build.calibrate_liiga(self.prior_observations(),
+                                       build.build_alias_index(build.VENUES), self.league())
+        self.assertEqual(result["opponent_draw"]["status"], "PRIOR")
+        self.assertEqual(build.LIIGA_DRAW, {})
+
+    def test_opponent_draw_scales_the_band_within_capacity(self):
+        att = {"low": 100, "mid": 120, "high": 140, "spread": 0.22}
+        out = build.apply_liiga_draw(att, "Ilves – Big", 1000, {"Big": 1.5})
+        self.assertEqual((out["low"], out["mid"], out["high"]), (150, 180, 210))
+        capped = build.apply_liiga_draw(att, "Ilves – Big", 150, {"Big": 1.5})
+        self.assertEqual(capped["mid"], 150)
+        self.assertLessEqual(capped["high"], 150)
+        self.assertIs(build.apply_liiga_draw(att, "Ilves – Nobody", 1000, {"Big": 1.5}), att)
 
     def test_equal_concurrent_events_share_one_catchment(self):
         def flow(mid, start, end, zones):
